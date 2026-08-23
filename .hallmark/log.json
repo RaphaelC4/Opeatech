@@ -1,0 +1,12 @@
+[
+  {
+    "date": "2026-08-23",
+    "macrostructure": "Stat-Led",
+    "theme": "Ledger Oat (custom editorial register: paper oklch(97% 0.008 85) · ink oklch(21% 0.014 60) · accent oxblood oklch(46% 0.15 28) · Fraunces + IBM Plex Sans + JetBrains Mono)",
+    "axes": { "paper_band": "light", "display_style": "roman-serif", "accent_hue": "warm" },
+    "enrichment": "none",
+    "nav": "N6",
+    "footer": "Ft1",
+    "brief": "OpeaTech · decentralized AI arbitration — full frontend redesign + landing"
+  }
+]
