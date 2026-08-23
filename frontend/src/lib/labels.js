@@ -10,5 +10,4 @@ export const STATUS_LABEL = {
   open: "open",
   under_review: "in review",
   resolved: "resolved",
-  appealed: "appealed",
 };

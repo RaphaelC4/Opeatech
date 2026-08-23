@@ -246,22 +246,12 @@ export class OpeaTechClient {
     return this.getDispute(id);
   }
 
-  /** Triggers validator consensus over the ruling; resolves once FINALIZED
-   * with the fresh on-chain record. Nothing is paid until execution. */
+  /** Triggers the ONE AI adjudication; validators fetch linked evidence
+   * themselves. Resolves once FINALIZED with the fresh on-chain record. */
   async requestResolution(id, account, provider) {
     await runWrite(await this.writeClient(account, provider), {
       functionName: "request_resolution",
       args: [Number(id)],
-    });
-    return this.getDispute(id);
-  }
-
-  /** Payable appeal: costs exactly the disputed amount per round. */
-  async appealVerdict(id, amountWei, account, provider) {
-    await runWrite(await this.writeClient(account, provider), {
-      functionName: "appeal_verdict",
-      args: [Number(id)],
-      value: BigInt(amountWei),
     });
     return this.getDispute(id);
   }

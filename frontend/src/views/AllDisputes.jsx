@@ -6,9 +6,7 @@ import { DisputeCard } from "../components/DisputeCard";
 const FILTERS = [
   { key: "all", label: "All" },
   { key: "open", label: "Open" },
-  { key: "under_review", label: "In Review" },
   { key: "resolved", label: "Resolved" },
-  { key: "appealed", label: "Appealed" },
 ];
 
 /** All on-chain disputes, paged straight from get_disputes. */

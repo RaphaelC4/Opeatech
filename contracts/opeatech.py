@@ -1,21 +1,23 @@
 # { "Depends": "py-genlayer:1jb45aa8ynh2a9c9xn3b7qqh8sm5q93hwfp7jqmwsfhh8jpz09h6" }
 """OpeaTech: decentralized AI arbitration with real stakes on GenLayer.
 
-Economics (v2):
+Economics (v2.5 — one ruling, immediate settlement):
 - Filing locks a claimant stake: file_dispute is payable and the attached
   value IS the disputed amount (exact match enforced).
 - The named respondent joins by locking an identical stake. A respondent
-  who never joins loses by default judgment once the evidence window ends;
-  the default is appealable only by posting the missing stake.
-- Either party can trigger the AI adjudication once the respondent joined.
-  Validators reach comparative consensus over the ruling; nothing is paid
-  until the 48h appeal window expires.
-- Appeals cost a full stake deposit per round (accumulated per side).
-  Permissionless execution pays the FINAL verdict: the winner sweeps both
-  stakes plus the loser's accumulated appeal deposits; SPLIT_DECISION and
-  DISMISSED return everyone their own deposits.
-- Execution is deterministic, so it is permissionless and survives pause/
-  kill (it is the only path locked funds ever leave through).
+  who never joins loses by default judgment once the evidence window ends.
+- Either party triggers the AI adjudication once the respondent joined.
+  Validators FETCH the linked evidence themselves inside the nondet block
+  (bounded per-side budget), so rulings weigh real page content rather
+  than taking submitted text at face value. Dead links degrade to an
+  explicit "source unreachable" note instead of reverting.
+- Exactly ONE ruling exists per dispute: comparative consensus over the
+  exec_prompt output, then the case is settleable IMMEDIATELY via the
+  permissionless deterministic execute_ruling (no appeal rounds, no
+  re-rolls). Winner sweeps both stakes; SPLIT/DISMISSED refund everyone
+  their own stake.
+- Execution survives pause/kill: it is the only path locked funds ever
+  leave through.
 
 Storage follows the pattern proven on this exact py-genlayer pragma:
 records are JSON strings in a TreeMap (GenVM storage does not support
@@ -36,8 +38,7 @@ from genlayer.py.storage import DynArray
 CATEGORIES = ("freelance", "dao_governance", "marketplace")
 VERDICTS = ("CLAIMANT_WINS", "RESPONDENT_WINS", "SPLIT_DECISION", "DISMISSED")
 
-APPEAL_WINDOW_SECONDS = 48 * 60 * 60    # finality delay after each ruling
-EVIDENCE_WINDOW_SECONDS = 24 * 60 * 60  # join/evidence phase after filing (reset on appeal)
+EVIDENCE_WINDOW_SECONDS = 24 * 60 * 60  # join/evidence phase after filing
 
 TITLE_MIN, TITLE_MAX = 8, 120
 DESC_MIN, DESC_MAX = 20, 4000
@@ -45,6 +46,9 @@ EVIDENCE_DESC_MIN, EVIDENCE_DESC_MAX = 4, 1000
 URL_MAX = 500
 AMOUNT_MAX = 10 ** 24          # wei ceiling; grief/dust guard
 PAGE_MAX = 50                  # get_disputes page size cap
+
+MAX_EVIDENCE_FETCH_PER_SIDE = 3   # bounded fetches per side per ruling
+EVIDENCE_EXCERPT_CHARS = 2500     # prompt-size guard per fetched page
 
 
 @gl.evm.contract_interface
@@ -54,6 +58,37 @@ class _Payee:
         pass
     class Write:
         pass
+
+
+def _fetch_excerpt(url: str) -> str:
+    """Fetch an evidence URL from inside the nondet block and return a
+    bounded single-line excerpt for the arbitrator prompt. Any failure
+    degrades to an explicit note instead of reverting the whole ruling."""
+    try:
+        res = gl.nondet.web.get(url)
+        body = res.body.decode("utf-8", errors="replace")
+        return " ".join(body.split())[:EVIDENCE_EXCERPT_CHARS]
+    except Exception:
+        return "(source unreachable)"
+
+
+def _render_evidence(items) -> str:
+    """Build the evidence section for one side, fetching linked sources up
+    to the per-side budget. Runs INSIDE the nondet block."""
+    lines = []
+    budget = MAX_EVIDENCE_FETCH_PER_SIDE
+    for e in items:
+        line = "- " + str(e.get("description", ""))[:500]
+        url = str(e.get("url", "")).strip()
+        if url:
+            line += "\n  linked source: " + url
+            if budget > 0:
+                budget -= 1
+                line += "\n  fetched content: " + _fetch_excerpt(url)
+            else:
+                line += "\n  fetched content: (per-side fetch budget exhausted)"
+        lines.append(line)
+    return "\n".join(lines) if lines else "None submitted."
 
 
 class Contract(gl.Contract):
@@ -159,7 +194,9 @@ class Contract(gl.Contract):
         evidence_url: str = "",
     ) -> u256:
         """Open a dispute AND lock the claimed amount as the claimant stake.
-        The attached value must equal amount_wei exactly."""
+        The attached value must equal amount_wei exactly. Optional initial
+        evidence is attributed to the claimant immediately; linked URLs are
+        fetched by validators at ruling time."""
         self._unpaused()
 
         cat = str(category).strip().lower()
@@ -211,15 +248,12 @@ class Contract(gl.Contract):
             "rounds": 0,
             "created_at": now,
             "resolved_at": 0,
-            "appeal_deadline": 0,
             "evidence_deadline": now + EVIDENCE_WINDOW_SECONDS,
             "joined": False,
             "executed": False,
             "defaulted": False,
             "claimant_stake_wei": int(sent),
             "respondent_stake_wei": 0,
-            "extra_claimant_wei": 0,
-            "extra_respondent_wei": 0,
             "payout_claimant_wei": 0,
             "payout_respondent_wei": 0,
             "claimant_evidence": [],
@@ -263,11 +297,9 @@ class Contract(gl.Contract):
     @gl.public.write
     def default_judgment(self, dispute_id: u256) -> None:
         """Permissionless. Once the evidence window passed with no joined
-        respondent, anyone can record the default loss (a public on-chain
-        record). It routes through the normal resolved -> execute path; the
-        claimant reclaims their own stake at execution. A default is still
-        appealable by the respondent — appeal requires posting the missing
-        stake, which effectively converts it into a joined case."""
+        respondent, anyone can record the default loss (a permanent public
+        on-chain record). The case becomes settleable immediately: execution
+        returns the claimant's own stake (no respondent stake exists)."""
         record = self._get_record(dispute_id)
         if record["status"] != "open":
             raise gl.vm.UserError("dispute is not open")
@@ -276,23 +308,22 @@ class Contract(gl.Contract):
         if self._current_time() <= u256(int(record["evidence_deadline"])):
             raise gl.vm.UserError("evidence window still open")
 
-        now = int(self._current_time())
         record["status"] = "resolved"
         record["defaulted"] = True
         record["verdict"] = "CLAIMANT_WINS"
         record["reasoning"] = "Default judgment: the respondent never joined."
         record["rounds"] = int(record["rounds"]) + 1
-        record["resolved_at"] = now
-        record["appeal_deadline"] = now + APPEAL_WINDOW_SECONDS
+        record["resolved_at"] = int(self._current_time())
         self.disputes[dispute_id] = json.dumps(record)
 
     # -- Evidence ----------------------------------------------------------------
 
     @gl.public.write
     def submit_evidence(self, dispute_id: u256, description: str, url: str = "") -> None:
-        """A dispute party attaches evidence while the case is open or under
-        appeal and inside the (per-round) evidence window. Non-parties are
-        rejected."""
+        """A dispute party attaches evidence while the case is open and
+        inside the evidence window. Non-parties are rejected. Linked URLs
+        are fetched by validators at ruling time — submitted text alone is
+        never taken at face value when a source is available."""
         self._unpaused()
         record = self._get_record(dispute_id)
 
@@ -303,10 +334,10 @@ class Contract(gl.Contract):
         if not self._valid_url(clean_url):
             raise gl.vm.UserError("invalid evidence url")
 
-        if record["status"] not in ("open", "appealed"):
+        if record["status"] != "open":
             raise gl.vm.UserError("dispute is not accepting evidence")
         if self._current_time() > u256(int(record["evidence_deadline"])):
-            raise gl.vm.UserError("evidence window closed for this round")
+            raise gl.vm.UserError("evidence window closed")
 
         party = self._party_of(record, gl.message.sender_address)
         if party == "":
@@ -320,17 +351,19 @@ class Contract(gl.Contract):
         })
         self.disputes[dispute_id] = json.dumps(record)
 
-    # -- AI resolution -----------------------------------------------------------
+    # -- AI resolution (exactly one ruling per dispute) --------------------------
 
     @gl.public.write
     def request_resolution(self, dispute_id: u256) -> None:
-        """Run the AI adjudication. Either party may trigger it exactly once
-        per round once the respondent has staked; validators reach
-        comparative consensus over the ruling before any state mutates.
-        Nothing is paid here — execution waits out the appeal window."""
+        """Run the ONE AI adjudication. Either party may trigger it once,
+        after the respondent has staked. Inside the consensus block every
+        validator independently fetches the linked evidence and rules on
+        what it actually reads; comparative consensus requires all
+        validators to reach the same final verdict. The case is settleable
+        immediately afterwards — there are no appeal rounds."""
         self._unpaused()
         record = self._get_record(dispute_id)
-        if record["status"] not in ("open", "appealed"):
+        if record["status"] != "open":
             raise gl.vm.UserError("resolution already requested or concluded")
         if self._party_of(record, gl.message.sender_address) == "":
             raise gl.vm.UserError("only parties can request resolution")
@@ -346,35 +379,37 @@ class Contract(gl.Contract):
         d_respondent = record["respondent"]
         d_amount = int(record["amount_wei"])
         d_id = int(record["id"])
-
-        def evidence_lines(items):
-            return "\n".join(
-                "- " + e["description"] + (" (" + e["url"] + ")" if e["url"] else "")
-                for e in items
-            ) or "None submitted."
-
-        c_ev = evidence_lines(record["claimant_evidence"])
-        r_ev = evidence_lines(record["respondent_evidence"])
-
-        prompt = (
-            "You are an impartial AI arbitrator on OpeaTech, a decentralized "
-            "dispute resolution platform.\n\n"
-            "DISPUTE #" + str(d_id) + "\n"
-            "Category: " + d_category + "\n"
-            "Title: " + d_title + "\n"
-            "Description: " + d_description + "\n"
-            "Amount at stake: " + str(d_amount) + " wei\n"
-            "Claimant: " + d_claimant + "\n"
-            "Respondent: " + d_respondent + "\n\n"
-            "Claimant evidence:\n" + c_ev + "\n\n"
-            "Respondent evidence:\n" + r_ev + "\n\n"
-            "Analyze fairly. Reply in EXACTLY this format:\n"
-            "VERDICT: [CLAIMANT_WINS or RESPONDENT_WINS or SPLIT_DECISION or DISMISSED]\n"
-            "REASONING: [3-5 sentence explanation]\n"
-            "RECOMMENDATION: [Specific action]"
-        )
+        c_ev_items = [
+            {"description": str(e.get("description", "")), "url": str(e.get("url", ""))}
+            for e in record.get("claimant_evidence", [])
+        ]
+        r_ev_items = [
+            {"description": str(e.get("description", "")), "url": str(e.get("url", ""))}
+            for e in record.get("respondent_evidence", [])
+        ]
 
         def get_ruling():
+            c_ev = _render_evidence(c_ev_items)
+            r_ev = _render_evidence(r_ev_items)
+            prompt = (
+                "You are an impartial AI arbitrator on OpeaTech, a decentralized "
+                "dispute resolution platform.\n\n"
+                "DISPUTE #" + str(d_id) + "\n"
+                "Category: " + d_category + "\n"
+                "Title: " + d_title + "\n"
+                "Description: " + d_description + "\n"
+                "Amount at stake: " + str(d_amount) + " wei\n"
+                "Claimant: " + d_claimant + "\n"
+                "Respondent: " + d_respondent + "\n\n"
+                "Claimant evidence (linked sources were fetched live; judge the "
+                "fetched content, and treat unreachable sources as unconfirmed):\n"
+                + c_ev + "\n\n"
+                "Respondent evidence (same rules):\n" + r_ev + "\n\n"
+                "Analyze fairly based on the evidence above. Reply in EXACTLY this format:\n"
+                "VERDICT: [CLAIMANT_WINS or RESPONDENT_WINS or SPLIT_DECISION or DISMISSED]\n"
+                "REASONING: [3-5 sentence explanation]\n"
+                "RECOMMENDATION: [Specific action]"
+            )
             result = gl.nondet.exec_prompt(prompt)
             verdict = ""
             reasoning_parts = []
@@ -401,79 +436,40 @@ class Contract(gl.Contract):
         if verdict not in VERDICTS:
             raise gl.vm.UserError("unreadable ruling")
 
-        now = int(self._current_time())
         record["status"] = "resolved"
         record["verdict"] = verdict
         record["reasoning"] = reasoning
-        record["rounds"] = int(record["rounds"]) + 1
-        record["resolved_at"] = now
-        record["appeal_deadline"] = now + APPEAL_WINDOW_SECONDS
-        self.disputes[dispute_id] = json.dumps(record)
-
-    # -- Appeals -------------------------------------------------------------
-
-    @gl.public.write.payable
-    def appeal_verdict(self, dispute_id: u256) -> None:
-        """Reopen a resolved dispute. Party-only, inside the appeal window,
-        and it costs a full stake deposit (accumulated per side). The final
-        winner at execution sweeps the opponent's deposits; SPLIT/DISMISSED
-        return everyone's own. Reopening also restarts the evidence window."""
-        self._unpaused()
-        record = self._get_record(dispute_id)
-        if record["status"] != "resolved":
-            raise gl.vm.UserError("can only appeal resolved disputes")
-        if record["executed"]:
-            raise gl.vm.UserError("ruling already executed")
-        if self._party_of(record, gl.message.sender_address) == "":
-            raise gl.vm.UserError("only parties can appeal")
-        if u256(int(record["appeal_deadline"])) != u256(0) and self._current_time() > u256(int(record["appeal_deadline"])):
-            raise gl.vm.UserError("appeal window closed")
-        sent = gl.message.value
-        if sent != u256(record["amount_wei"]):
-            raise gl.vm.UserError("appeal requires attaching exactly the disputed amount")
-
-        party = self._party_of(record, gl.message.sender_address)
-        key = "extra_" + party + "_wei"
-        record[key] = int(u256(record[key]) + sent)
-        now = int(self._current_time())
-        record["status"] = "appealed"
-        record["evidence_deadline"] = now + EVIDENCE_WINDOW_SECONDS
+        record["rounds"] = 1
+        record["resolved_at"] = int(self._current_time())
         self.disputes[dispute_id] = json.dumps(record)
 
     # -- Execution -------------------------------------------------------------
 
     @gl.public.write
     def execute_ruling(self, dispute_id: u256) -> None:
-        """Permissionless deterministic settlement once the appeal window has
-        passed. Pays the FINAL verdict:
-          - CLAIMANT_WINS   -> claimant sweeps both stakes + both extras
-          - RESPONDENT_WINS -> respondent sweeps both stakes + both extras
-          - SPLIT/DISMISSED -> everyone reclaims their own stake + own extras
-        Runs even while paused/killed: this is the only path locked funds can
-        ever leave through. Effects are ordered before the transfers."""
+        """Permissionless deterministic settlement, available IMMEDIATELY
+        once the single ruling exists. Pays the final verdict:
+          - CLAIMANT_WINS   -> claimant sweeps both stakes
+          - RESPONDENT_WINS -> respondent sweeps both stakes
+          - SPLIT/DISMISSED -> everyone reclaims their own stake
+        Runs even while paused/killed: this is the only path locked funds
+        can ever leave through. Effects are ordered before transfers."""
         record = self._get_record(dispute_id)
         if record["status"] != "resolved":
             raise gl.vm.UserError("can only execute resolved disputes")
         if record["executed"]:
             raise gl.vm.UserError("already executed")
-        if self._current_time() <= u256(int(record["appeal_deadline"])):
-            raise gl.vm.UserError("appeal window still open")
 
         stake_c = int(record["claimant_stake_wei"])
         stake_r = int(record["respondent_stake_wei"])
-        extra_c = int(record["extra_claimant_wei"])
-        extra_r = int(record["extra_respondent_wei"])
 
         verdict = record["verdict"]
         if verdict == "CLAIMANT_WINS":
-            pay_c = stake_c + stake_r + extra_c + extra_r
-            pay_r = 0
+            pay_c, pay_r = stake_c + stake_r, 0
         elif verdict == "RESPONDENT_WINS":
-            pay_c = 0
-            pay_r = stake_c + stake_r + extra_c + extra_r
+            pay_c, pay_r = 0, stake_c + stake_r
         else:  # SPLIT_DECISION / DISMISSED: everyone reclaims their own
-            pay_c = stake_c + extra_c
-            pay_r = stake_r + extra_r
+            pay_c, pay_r = stake_c, stake_r
 
         # Checks-effects-interactions: record every leg before emitting.
         record["executed"] = True
@@ -524,8 +520,6 @@ class Contract(gl.Contract):
                 "locked_wei": int(
                     u256(r.get("claimant_stake_wei", 0))
                     + u256(r.get("respondent_stake_wei", 0))
-                    + u256(r.get("extra_claimant_wei", 0))
-                    + u256(r.get("extra_respondent_wei", 0))
                 ),
                 "claimant_evidence_count": len(r.get("claimant_evidence", [])),
                 "respondent_evidence_count": len(r.get("respondent_evidence", [])),
@@ -542,6 +536,5 @@ class Contract(gl.Contract):
             "owner": str(self.owner),
             "paused": bool(self.paused),
             "killed": bool(self.killed),
-            "appeal_window_seconds": APPEAL_WINDOW_SECONDS,
             "evidence_window_seconds": EVIDENCE_WINDOW_SECONDS,
         }

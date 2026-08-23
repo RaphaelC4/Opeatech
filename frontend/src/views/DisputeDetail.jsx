@@ -94,7 +94,6 @@ export function DisputeDetail({ id, tick, bump, goto }) {
   const amountWei = N(d.amount_wei);
   const evidenceClosedMs = N(d.evidence_deadline) * 1000 - nowTs;
   const evidenceClosed = evidenceClosedMs <= 0;
-  const appealOpenMs = N(d.appeal_deadline) * 1000 - nowTs;
 
   async function run(name, fn, successMsg) {
     if (status !== "connected") {
@@ -144,10 +143,6 @@ export function DisputeDetail({ id, tick, bump, goto }) {
   const executeRuling = () =>
     run("execute", (acct, prov) => client.executeRuling(id, acct, prov),
       "Ruling executed — payouts sent.");
-
-  const appeal = () =>
-    run("appeal", (acct, prov) => client.appealVerdict(id, amountWei, acct, prov),
-      `Appeal filed — ${fmtGen(amountWei)} deposited.`);
 
   const allEvidence = [
     ...(d.claimant_evidence || []).map((e) => ({ ...e, side: "Claimant" })),
@@ -199,18 +194,6 @@ export function DisputeDetail({ id, tick, bump, goto }) {
   } else if (d.status === "resolved") {
     if (executed) {
       note = `Settled. ${fmtGen(N(d.payout_claimant_wei))} paid to claimant, ${fmtGen(N(d.payout_respondent_wei))} to respondent.`;
-    } else if (appealOpenMs > 0) {
-      if (isParty) {
-        btns.push(
-          <button key="appeal" type="button" className="btn btn-warning" style={{ width: "100%" }}
-            onClick={appeal} disabled={Boolean(busyAction)}>
-            {"\u21A9"} {busyAction === "appeal" ? "Depositing\u2026" : `Appeal — lock ${fmtGen(amountWei)}`}
-          </button>
-        );
-      }
-      note = `Final in ${fmtRemaining(appealOpenMs)}. ${
-        isParty ? `Appealing costs another ${fmtGen(amountWei)}; the final winner sweeps it.` : "Then anyone can execute the ruling."
-      }`;
     } else {
       btns.push(
         <button key="execute" type="button" className="btn btn-success" style={{ width: "100%" }}
@@ -218,19 +201,18 @@ export function DisputeDetail({ id, tick, bump, goto }) {
           {"\u26A1"} {busyAction === "execute" ? "Executing\u2026" : "Execute Ruling"}
         </button>
       );
-      note = `Window closed. Pays: ${previewPayout(d)}.`;
+      note = `Single final ruling — settleable now by anyone. Pays: ${previewPayout(d)}.`;
     }
   } else if (d.status === "appealed") {
-    if (isParty) {
+    // Legacy status from an older deployment; treated as resolved.
+    if (!executed) {
       btns.push(
-        <button key="reresolve" type="button" className="btn btn-primary" style={{ width: "100%" }}
-          onClick={requestResolution} disabled={Boolean(busyAction)}>
-          {"\u26A1"} {busyAction === "resolve" ? "Validators deciding\u2026" : "Re-request Resolution"}
-        </button>,
-        evidenceButton()
+        <button key="execute" type="button" className="btn btn-success" style={{ width: "100%" }}
+          onClick={executeRuling} disabled={Boolean(busyAction)}>
+          {"\u26A1"} {busyAction === "execute" ? "Executing\u2026" : "Execute Ruling"}
+        </button>
       );
-    } else {
-      note = "Under appeal; a party will trigger the next AI round.";
+      note = `Pays: ${previewPayout(d)}.`;
     }
   }
 
@@ -277,7 +259,9 @@ export function DisputeDetail({ id, tick, bump, goto }) {
               <div className={`verdict-box ${VERDICT_VIEW[d.verdict]?.cls || "verdict-dismissed"}`}>
                 <div className="verdict-label">
                   {VERDICT_VIEW[d.verdict]?.label || d.verdict || "—"}
-                  {d.status === "appealed" && <span className="dispute-id"> · under appeal</span>}
+                  {d.status === "resolved" && !executed && (
+                    <span className="dispute-id"> · final, settleable now</span>
+                  )}
                 </div>
                 <div className="verdict-reasoning">{d.reasoning || "No reasoning recorded."}</div>
               </div>
@@ -302,7 +286,7 @@ export function DisputeDetail({ id, tick, bump, goto }) {
             <div className="card-label">Evidence Submitted</div>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12, gap: 8 }}>
               <span style={{ fontSize: 12, color: "var(--text3)" }}>
-                Parties can submit evidence while the case is open and the round's window is running.
+                Validators fetch linked sources themselves at ruling time — judge-worthy evidence should point at a real page.
               </span>
               {isParty && ["open", "appealed"].includes(d.status) && !evidenceClosed && (
                 <button type="button" className="btn btn-secondary" style={{ fontSize: 11, padding: "6px 14px" }} onClick={() => setEvOpen((v) => !v)}>
@@ -394,18 +378,6 @@ export function DisputeDetail({ id, tick, bump, goto }) {
                 {joined ? fmtGen(N(d.respondent_stake_wei)) : "not joined"}
               </span>
             </div>
-            {N(d.extra_claimant_wei) > 0 && (
-              <div className="sidebar-stat">
-                <span className="sidebar-stat-label">Claimant appeal deposits</span>
-                <span className="sidebar-stat-value">{fmtGen(N(d.extra_claimant_wei))}</span>
-              </div>
-            )}
-            {N(d.extra_respondent_wei) > 0 && (
-              <div className="sidebar-stat">
-                <span className="sidebar-stat-label">Respondent appeal deposits</span>
-                <span className="sidebar-stat-value">{fmtGen(N(d.extra_respondent_wei))}</span>
-              </div>
-            )}
             {!executed && (
               <div className="sidebar-stat">
                 <span className="sidebar-stat-label">Total locked</span>
@@ -468,12 +440,12 @@ export function DisputeDetail({ id, tick, bump, goto }) {
                 The claimant locks the disputed amount when filing; the respondent matches it by joining or loses by default.
               </div>
               <div style={{ fontSize: 12, color: "var(--text2)", lineHeight: 1.7 }}>
-                <strong style={{ color: "var(--text)", display: "block", marginBottom: 4 }}>2. AI Arbitration</strong>
-                GenLayer validators powered by LLMs analyze all evidence and reach consensus.
+                <strong style={{ color: "var(--text)", display: "block", marginBottom: 4 }}>2. Verified AI Arbitration</strong>
+                Validators fetch the linked evidence themselves and reach consensus on a single final ruling — no appeals, no re-rolls.
               </div>
               <div style={{ fontSize: 12, color: "var(--text2)", lineHeight: 1.7 }}>
-                <strong style={{ color: "var(--text)", display: "block", marginBottom: 4 }}>3. Execution</strong>
-                After the 48h window anyone executes: winner sweeps both stakes plus lost appeals; splits refund everyone.
+                <strong style={{ color: "var(--text)", display: "block", marginBottom: 4 }}>3. Instant Settlement</strong>
+                Anyone can execute immediately: the winner sweeps both stakes; splits and dismissals refund everyone their own.
               </div>
             </div>
           </div>
