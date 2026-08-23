@@ -30,12 +30,18 @@ export function DisputeCard({ dispute, onOpen }) {
           <span className="meta-item">
             {"\uD83D\uDC65"} {shortAddress(d.claimant)} vs {shortAddress(d.respondent)}
           </span>
+          <span className="meta-item">
+            {"\uD83D\uDD12"} locked: {fmtGen(Number(d.locked_wei ?? 0))}
+          </span>
         </div>
       </div>
       <div className="dispute-card-right">
         <span className={`status-pill status-${d.status}`}>
           {STATUS_LABEL[d.status] || d.status}
         </span>
+        {Boolean(d.executed) && <span className="chip chip-green">settled</span>}
+        {!d.executed && Boolean(d.defaulted) && <span className="chip chip-yellow">default win</span>}
+        {d.status === "open" && !d.joined && <span className="chip">awaiting respondent</span>}
         <span className="amount-tag">{fmtGen(d.amount_wei)}</span>
       </div>
     </div>

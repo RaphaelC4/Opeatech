@@ -1,6 +1,7 @@
 import { useState } from "react";
 import {
   client,
+  fmtGen,
   parseGenToWei,
   TITLE_MIN, TITLE_MAX, DESC_MIN, DESC_MAX,
   EVIDENCE_DESC_MIN, EVIDENCE_DESC_MAX,
@@ -111,8 +112,11 @@ export function FileDispute({ bump, goto }) {
             value={form.amount}
             onChange={set("amount")}
           />
-          {form.amount && !amountWei && (
+          {form.amount && amountWei == null && (
             <span className="char-hint bad">Enter a GEN amount (up to 6 decimals)</span>
+          )}
+          {amountWei != null && (
+            <span className="char-hint">Locks {fmtGen(amountWei)} as your stake</span>
           )}
         </div>
 

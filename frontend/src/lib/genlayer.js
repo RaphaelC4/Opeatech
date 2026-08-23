@@ -74,12 +74,12 @@ export function fmtRemaining(ms) {
   return "<1m left";
 }
 
-async function runWrite(client, { functionName, args }) {
+async function runWrite(client, { functionName, args, value = 0n }) {
   const hash = await client.writeContract({
     address: contractAddress,
     functionName,
     args,
-    value: 0n,
+    value,
   });
   await client.waitForTransactionReceipt({
     hash,
@@ -188,8 +188,10 @@ export class OpeaTechClient {
   async fileDispute(args, account, provider) {
     this.validateFiling(args);
     const before = await this.totalDisputes();
+    // The attached value IS the claimant stake (exact match enforced).
     await runWrite(await this.writeClient(account, provider), {
       functionName: "file_dispute",
+      value: BigInt(args.amountWei),
       args: [
         args.category,
         args.title,
@@ -218,8 +220,34 @@ export class OpeaTechClient {
     });
   }
 
+  /** Respondent locks an identical stake to defend the case. */
+  async joinDispute(id, amountWei, account, provider) {
+    await runWrite(await this.writeClient(account, provider), {
+      functionName: "join_dispute",
+      args: [Number(id)],
+      value: BigInt(amountWei),
+    });
+  }
+
+  /** Permissionless default judgment once the evidence window passed. */
+  async defaultJudgment(id, account, provider) {
+    await runWrite(await this.writeClient(account, provider), {
+      functionName: "default_judgment",
+      args: [Number(id)],
+    });
+  }
+
+  /** Permissionless deterministic settlement after the appeal window. */
+  async executeRuling(id, account, provider) {
+    await runWrite(await this.writeClient(account, provider), {
+      functionName: "execute_ruling",
+      args: [Number(id)],
+    });
+    return this.getDispute(id);
+  }
+
   /** Triggers validator consensus over the ruling; resolves once FINALIZED
-   * with the fresh on-chain record. */
+   * with the fresh on-chain record. Nothing is paid until execution. */
   async requestResolution(id, account, provider) {
     await runWrite(await this.writeClient(account, provider), {
       functionName: "request_resolution",
@@ -228,10 +256,12 @@ export class OpeaTechClient {
     return this.getDispute(id);
   }
 
-  async appealVerdict(id, account, provider) {
+  /** Payable appeal: costs exactly the disputed amount per round. */
+  async appealVerdict(id, amountWei, account, provider) {
     await runWrite(await this.writeClient(account, provider), {
       functionName: "appeal_verdict",
       args: [Number(id)],
+      value: BigInt(amountWei),
     });
     return this.getDispute(id);
   }

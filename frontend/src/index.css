@@ -360,6 +360,12 @@ textarea { resize: vertical; min-height: 100px; line-height: 1.6; }
   border: 1px solid rgba(212,168,67,0.2);
 }
 
+.btn-success {
+  background: var(--green-dim);
+  color: var(--green);
+  border: 1px solid rgba(76,175,125,0.2);
+}
+
 /* ─── DISPUTE LIST ─── */
 .disputes-header {
   display: flex;
@@ -472,6 +478,21 @@ textarea { resize: vertical; min-height: 100px; line-height: 1.6; }
   font-weight: 700;
   color: var(--text);
 }
+
+.chip {
+  font-size: 9px;
+  padding: 2px 8px;
+  border-radius: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  background: var(--surface3);
+  color: var(--text3);
+  border: 1px solid var(--border2);
+  white-space: nowrap;
+}
+
+.chip-green { background: var(--green-dim); color: var(--green); border-color: rgba(76,175,125,0.3); }
+.chip-yellow { background: var(--yellow-dim); color: var(--yellow); border-color: rgba(212,168,67,0.3); }
 
 /* ─── DETAIL VIEW ─── */
 .detail-back {

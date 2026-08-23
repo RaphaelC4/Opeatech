@@ -21,6 +21,19 @@ const VERDICT_VIEW = {
   DISMISSED: { cls: "verdict-dismissed", label: "\u2014 Dismissed" },
 };
 
+const N = (v) => Number(v ?? 0);
+
+/** Expected split at execution, straight from the contract's rule. */
+function previewPayout(d) {
+  const sc = N(d.claimant_stake_wei);
+  const sr = N(d.respondent_stake_wei);
+  const xc = N(d.extra_claimant_wei);
+  const xr = N(d.extra_respondent_wei);
+  if (d.verdict === "CLAIMANT_WINS") return `${fmtGen(sc + sr + xc + xr)} \u2192 claimant`;
+  if (d.verdict === "RESPONDENT_WINS") return `${fmtGen(sc + sr + xc + xr)} \u2192 respondent`;
+  return `each reclaims own (${fmtGen(sc + xc)} / ${fmtGen(sr + xr)})`;
+}
+
 /** Full dispute detail: reads get_dispute live, writes via wallet. */
 export function DisputeDetail({ id, tick, bump, goto }) {
   const { status, account, provider } = useWallet();
@@ -29,7 +42,7 @@ export function DisputeDetail({ id, tick, bump, goto }) {
   const [evOpen, setEvOpen] = useState(false);
   const [evDesc, setEvDesc] = useState("");
   const [evUrl, setEvUrl] = useState("");
-  const [busyAction, setBusyAction] = useState(""); // "" | "resolve" | "appeal" | "evidence"
+  const [busyAction, setBusyAction] = useState("");
   const nowTs = useClock();
 
   useEffect(() => {
@@ -72,13 +85,18 @@ export function DisputeDetail({ id, tick, bump, goto }) {
   }
 
   const d = record;
-  const isParty =
-    Boolean(account) && (sameAddress(d.claimant, account) || sameAddress(d.respondent, account));
-  const canEvidence = isParty && ["open", "appealed"].includes(d.status);
-  const appealRemainingMs = Number(d.appeal_deadline ?? 0) * 1000 - nowTs;
-  const appealClosed = d.status === "resolved" && appealRemainingMs <= 0;
+  const isClaimant = Boolean(account) && sameAddress(d.claimant, account);
+  const isRespondent = Boolean(account) && sameAddress(d.respondent, account);
+  const isParty = isClaimant || isRespondent;
+  const joined = Boolean(d.joined);
+  const executed = Boolean(d.executed);
+  const defaulted = Boolean(d.defaulted);
+  const amountWei = N(d.amount_wei);
+  const evidenceClosedMs = N(d.evidence_deadline) * 1000 - nowTs;
+  const evidenceClosed = evidenceClosedMs <= 0;
+  const appealOpenMs = N(d.appeal_deadline) * 1000 - nowTs;
 
-  async function run(name, fn) {
+  async function run(name, fn, successMsg) {
     if (status !== "connected") {
       notify("Connect your wallet first.", "error");
       return;
@@ -86,14 +104,7 @@ export function DisputeDetail({ id, tick, bump, goto }) {
     setBusyAction(name);
     try {
       await fn(account, provider);
-      notify(
-        name === "resolve"
-          ? "Verdict reached by AI consensus!"
-          : name === "appeal"
-            ? "Appeal filed on-chain."
-            : "Evidence submitted on-chain.",
-        name === "resolve" ? "success" : "success"
-      );
+      notify(successMsg, "success");
       setEvOpen(false);
       setEvDesc("");
       setEvUrl("");
@@ -116,73 +127,124 @@ export function DisputeDetail({ id, tick, bump, goto }) {
         throw new Error("URL must start with http:// or https://");
       }
       await client.submitEvidence(id, desc, url, acct, prov);
-    });
+    }, "Evidence submitted on-chain.");
 
   const requestResolution = () =>
-    run("resolve", (acct, prov) => client.requestResolution(id, acct, prov));
+    run("resolve", (acct, prov) => client.requestResolution(id, acct, prov),
+      "Verdict reached by AI consensus!");
+
+  const join = () =>
+    run("join", (acct, prov) => client.joinDispute(id, amountWei, acct, prov),
+      `Joined — ${fmtGen(amountWei)} locked as your stake.`);
+
+  const recordDefault = () =>
+    run("default", (acct, prov) => client.defaultJudgment(id, acct, prov),
+      "Default judgment recorded.");
+
+  const executeRuling = () =>
+    run("execute", (acct, prov) => client.executeRuling(id, acct, prov),
+      "Ruling executed — payouts sent.");
 
   const appeal = () =>
-    run("appeal", (acct, prov) => client.appealVerdict(id, acct, prov));
+    run("appeal", (acct, prov) => client.appealVerdict(id, amountWei, acct, prov),
+      `Appeal filed — ${fmtGen(amountWei)} deposited.`);
 
   const allEvidence = [
     ...(d.claimant_evidence || []).map((e) => ({ ...e, side: "Claimant" })),
     ...(d.respondent_evidence || []).map((e) => ({ ...e, side: "Respondent" })),
   ];
 
-  let actions;
-  if (!isParty && ["open", "under_review"].includes(d.status)) {
-    actions = (
-      <div style={{ fontSize: 12, color: "var(--text3)", lineHeight: 1.7 }}>
-        You are not a party to this dispute; the claimant and respondent drive its actions.
-      </div>
-    );
-  } else if (d.status === "open") {
-    actions = (
-      <>
-        <button type="button" className="btn btn-primary" style={{ width: "100%" }} onClick={requestResolution} disabled={Boolean(busyAction)}>
+  // ── Actions panel ──────────────────────────────────────────────────────
+  const btns = [];
+  let note = "";
+
+  if (d.status === "open" && !joined) {
+    if (isRespondent) {
+      btns.push(
+        <button key="join" type="button" className="btn btn-primary" style={{ width: "100%" }}
+          onClick={join} disabled={Boolean(busyAction)}>
+          {"\u2B21"} {busyAction === "join" ? "Locking stake\u2026" : `Join & lock ${fmtGen(amountWei)}`}
+        </button>
+      );
+    } else {
+      note = `Waiting for the respondent to join and lock ${fmtGen(amountWei)}.`;
+    }
+    if (evidenceClosed) {
+      btns.push(
+        <button key="default" type="button" className="btn btn-warning" style={{ width: "100%" }}
+          onClick={recordDefault} disabled={Boolean(busyAction)}>
+          {"\u2696"} {busyAction === "default" ? "Recording\u2026" : "Record Default Judgment"}
+        </button>
+      );
+    } else if (!isRespondent) {
+      note += evidenceOpenText(evidenceClosedMs);
+    }
+    if (isParty && !evidenceClosed) {
+      btns.push(evidenceButton());
+    }
+  } else if (d.status === "open" && joined) {
+    if (isParty) {
+      btns.push(
+        <button key="resolve" type="button" className="btn btn-primary" style={{ width: "100%" }}
+          onClick={requestResolution} disabled={Boolean(busyAction)}>
           {"\u26A1"} {busyAction === "resolve" ? "Validators deciding\u2026" : "Request AI Resolution"}
-        </button>
-        <button type="button" className="btn btn-secondary" style={{ width: "100%", fontSize: 11 }} onClick={() => setEvOpen((v) => !v)}>
-          + Submit Evidence
-        </button>
-      </>
-    );
+        </button>,
+        evidenceButton()
+      );
+    } else {
+      note = "Both stakes are locked. The parties can request AI resolution.";
+    }
   } else if (d.status === "under_review") {
-    actions = (
-      <div style={{ fontSize: 12, color: "var(--text2)", lineHeight: 1.7, textAlign: "center", padding: "10px 0" }}>
-        GenLayer AI validators are currently reviewing this dispute. Resolution is pending consensus.
-      </div>
-    );
+    note = "GenLayer AI validators are currently reviewing this dispute. Resolution is pending consensus.";
   } else if (d.status === "resolved") {
-    actions = (
-      <>
-        <button
-          type="button"
-          className="btn btn-warning"
-          style={{ width: "100%" }}
-          onClick={appeal}
-          disabled={Boolean(busyAction) || appealClosed}
-        >
-          {"\u21A9"} {busyAction === "appeal" ? "Filing appeal\u2026" : appealClosed ? "Appeal closed" : "Appeal Verdict"}
+    if (executed) {
+      note = `Settled. ${fmtGen(N(d.payout_claimant_wei))} paid to claimant, ${fmtGen(N(d.payout_respondent_wei))} to respondent.`;
+    } else if (appealOpenMs > 0) {
+      if (isParty) {
+        btns.push(
+          <button key="appeal" type="button" className="btn btn-warning" style={{ width: "100%" }}
+            onClick={appeal} disabled={Boolean(busyAction)}>
+            {"\u21A9"} {busyAction === "appeal" ? "Depositing\u2026" : `Appeal — lock ${fmtGen(amountWei)}`}
+          </button>
+        );
+      }
+      note = `Final in ${fmtRemaining(appealOpenMs)}. ${
+        isParty ? `Appealing costs another ${fmtGen(amountWei)}; the final winner sweeps it.` : "Then anyone can execute the ruling."
+      }`;
+    } else {
+      btns.push(
+        <button key="execute" type="button" className="btn btn-success" style={{ width: "100%" }}
+          onClick={executeRuling} disabled={Boolean(busyAction)}>
+          {"\u26A1"} {busyAction === "execute" ? "Executing\u2026" : "Execute Ruling"}
         </button>
-        <div style={{ fontSize: 11, color: "var(--text3)", textAlign: "center" }}>
-          {appealClosed
-            ? "The 48h appeal window has passed; this verdict is final."
-            : `Appeals open for ${fmtRemaining(appealRemainingMs)}.`}
-        </div>
-      </>
-    );
+      );
+      note = `Window closed. Pays: ${previewPayout(d)}.`;
+    }
   } else if (d.status === "appealed") {
-    actions = (
-      <>
-        <button type="button" className="btn btn-primary" style={{ width: "100%" }} onClick={requestResolution} disabled={Boolean(busyAction)}>
+    if (isParty) {
+      btns.push(
+        <button key="reresolve" type="button" className="btn btn-primary" style={{ width: "100%" }}
+          onClick={requestResolution} disabled={Boolean(busyAction)}>
           {"\u26A1"} {busyAction === "resolve" ? "Validators deciding\u2026" : "Re-request Resolution"}
-        </button>
-        <button type="button" className="btn btn-secondary" style={{ width: "100%", fontSize: 11 }} onClick={() => setEvOpen((v) => !v)}>
-          + Submit Evidence
-        </button>
-      </>
+        </button>,
+        evidenceButton()
+      );
+    } else {
+      note = "Under appeal; a party will trigger the next AI round.";
+    }
+  }
+
+  function evidenceButton() {
+    return (
+      <button key="evidence" type="button" className="btn btn-secondary" style={{ width: "100%", fontSize: 11 }}
+        onClick={() => setEvOpen((v) => !v)}>
+        + Submit Evidence
+      </button>
     );
+  }
+
+  function evidenceOpenText(ms) {
+    return ` Evidence open for ${fmtRemaining(ms)}.`;
   }
 
   return (
@@ -196,31 +258,17 @@ export function DisputeDetail({ id, tick, bump, goto }) {
         <div className="detail-main">
           <div className="card">
             <div className="card-label">Dispute Overview</div>
-            <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
+            <div style={{ display: "flex", gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
               <span className={`category-badge cat-${d.category}`}>
                 {CATEGORY_LABEL[d.category] || d.category}
               </span>
               <span className="dispute-id">#{String(d.id).padStart(4, "0")}</span>
-              {Number(d.rounds ?? 0) > 0 && (
-                <span className="dispute-id">round {Number(d.rounds)}</span>
-              )}
+              {N(d.rounds) > 0 && <span className="dispute-id">round {N(d.rounds)}</span>}
+              {defaulted && <span className="status-pill status-appealed">default win</span>}
+              {executed && <span className="status-pill status-resolved">settled</span>}
             </div>
             <div className="detail-title">{d.title}</div>
             <div className="detail-desc">{d.description}</div>
-          </div>
-
-          <div className="card">
-            <div className="card-label">Parties Involved</div>
-            <div className="parties-grid">
-              <div className="party-box">
-                <div className="party-role">{"\uD83D\uDFE2"} Claimant</div>
-                <div className="party-addr">{d.claimant}</div>
-              </div>
-              <div className="party-box">
-                <div className="party-role">{"\uD83D\uDD34"} Respondent</div>
-                <div className="party-addr">{d.respondent}</div>
-              </div>
-            </div>
           </div>
 
           {(d.status === "resolved" || d.verdict) && (
@@ -237,12 +285,26 @@ export function DisputeDetail({ id, tick, bump, goto }) {
           )}
 
           <div className="card">
+            <div className="card-label">Parties Involved</div>
+            <div className="parties-grid">
+              <div className="party-box">
+                <div className="party-role">{"\uD83D\uDFE2"} Claimant</div>
+                <div className="party-addr">{d.claimant}</div>
+              </div>
+              <div className="party-box">
+                <div className="party-role">{"\uD83D\uDD34"} Respondent{joined ? " · joined" : ""}</div>
+                <div className="party-addr">{d.respondent}</div>
+              </div>
+            </div>
+          </div>
+
+          <div className="card">
             <div className="card-label">Evidence Submitted</div>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12, gap: 8 }}>
               <span style={{ fontSize: 12, color: "var(--text3)" }}>
-                Both parties can submit evidence while the dispute is open.
+                Parties can submit evidence while the case is open and the round's window is running.
               </span>
-              {canEvidence && (
+              {isParty && ["open", "appealed"].includes(d.status) && !evidenceClosed && (
                 <button type="button" className="btn btn-secondary" style={{ fontSize: 11, padding: "6px 14px" }} onClick={() => setEvOpen((v) => !v)}>
                   + Add Evidence
                 </button>
@@ -317,9 +379,69 @@ export function DisputeDetail({ id, tick, bump, goto }) {
 
         <div className="detail-sidebar">
           <div className="card">
-            <div className="card-label">Dispute Info</div>
+            <div className="card-label">Escrow</div>
             <div className="sidebar-stat">
-              <span className="sidebar-stat-label">Status</span>
+              <span className="sidebar-stat-label">Disputed amount</span>
+              <span className="sidebar-stat-value">{fmtGen(amountWei)}</span>
+            </div>
+            <div className="sidebar-stat">
+              <span className="sidebar-stat-label">Claimant stake</span>
+              <span className="sidebar-stat-value">{fmtGen(N(d.claimant_stake_wei))}</span>
+            </div>
+            <div className="sidebar-stat">
+              <span className="sidebar-stat-label">Respondent stake</span>
+              <span className="sidebar-stat-value">
+                {joined ? fmtGen(N(d.respondent_stake_wei)) : "not joined"}
+              </span>
+            </div>
+            {N(d.extra_claimant_wei) > 0 && (
+              <div className="sidebar-stat">
+                <span className="sidebar-stat-label">Claimant appeal deposits</span>
+                <span className="sidebar-stat-value">{fmtGen(N(d.extra_claimant_wei))}</span>
+              </div>
+            )}
+            {N(d.extra_respondent_wei) > 0 && (
+              <div className="sidebar-stat">
+                <span className="sidebar-stat-label">Respondent appeal deposits</span>
+                <span className="sidebar-stat-value">{fmtGen(N(d.extra_respondent_wei))}</span>
+              </div>
+            )}
+            {!executed && (
+              <div className="sidebar-stat">
+                <span className="sidebar-stat-label">Total locked</span>
+                <span className="sidebar-stat-value">{fmtGen(totalLockedLocal())}</span>
+              </div>
+            )}
+            {executed && (
+              <>
+                <div className="sidebar-stat">
+                  <span className="sidebar-stat-label">Paid to claimant</span>
+                  <span className="sidebar-stat-value">{fmtGen(N(d.payout_claimant_wei))}</span>
+                </div>
+                <div className="sidebar-stat">
+                  <span className="sidebar-stat-label">Paid to respondent</span>
+                  <span className="sidebar-stat-value">{fmtGen(N(d.payout_respondent_wei))}</span>
+                </div>
+              </>
+            )}
+          </div>
+
+          <div className="card">
+            <div className="card-label">Actions</div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              {btns.length > 0 ? btns : <div style={{ fontSize: 12, color: "var(--text3)" }}>No actions available.</div>}
+            </div>
+            {note && (
+              <div style={{ fontSize: 11, color: "var(--text3)", lineHeight: 1.7, textAlign: "center", marginTop: 8 }}>
+                {note}
+              </div>
+            )}
+          </div>
+
+          <div className="card">
+            <div className="card-label">Status</div>
+            <div className="sidebar-stat">
+              <span className="sidebar-stat-label">State</span>
               <span className={`status-pill status-${d.status}`}>{STATUS_LABEL[d.status] || d.status}</span>
             </div>
             <div className="sidebar-stat">
@@ -327,52 +449,31 @@ export function DisputeDetail({ id, tick, bump, goto }) {
               <span className="sidebar-stat-value">{CATEGORY_LABEL[d.category] || d.category}</span>
             </div>
             <div className="sidebar-stat">
-              <span className="sidebar-stat-label">Amount at Stake</span>
-              <span className="sidebar-stat-value">{fmtGen(d.amount_wei)}</span>
-            </div>
-            <div className="sidebar-stat">
-              <span className="sidebar-stat-label">Dispute ID</span>
-              <span className="sidebar-stat-value">#{String(d.id).padStart(4, "0")}</span>
-            </div>
-            <div className="sidebar-stat">
               <span className="sidebar-stat-label">Filed</span>
               <span className="sidebar-stat-value">{timeAgo(d.created_at)}</span>
             </div>
-            {Number(d.resolved_at ?? 0) > 0 && (
+            {N(d.resolved_at ?? 0) > 0 && (
               <div className="sidebar-stat">
                 <span className="sidebar-stat-label">Resolved</span>
                 <span className="sidebar-stat-value">{timeAgo(d.resolved_at)}</span>
               </div>
             )}
-            {d.status === "resolved" && Number(d.appeal_deadline ?? 0) > 0 && (
-              <div className="sidebar-stat">
-                <span className="sidebar-stat-label">Appeal Window</span>
-                <span className="sidebar-stat-value">
-                  {appealClosed ? "closed" : fmtRemaining(appealRemainingMs)}
-                </span>
-              </div>
-            )}
-          </div>
-
-          <div className="card">
-            <div className="card-label">Actions</div>
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>{actions}</div>
           </div>
 
           <div className="card">
             <div className="card-label">How It Works</div>
             <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
               <div style={{ fontSize: 12, color: "var(--text2)", lineHeight: 1.7 }}>
-                <strong style={{ color: "var(--text)", display: "block", marginBottom: 4 }}>1. Evidence Submission</strong>
-                Both parties submit supporting evidence while the dispute is open.
+                <strong style={{ color: "var(--text)", display: "block", marginBottom: 4 }}>1. Stakes locked</strong>
+                The claimant locks the disputed amount when filing; the respondent matches it by joining or loses by default.
               </div>
               <div style={{ fontSize: 12, color: "var(--text2)", lineHeight: 1.7 }}>
                 <strong style={{ color: "var(--text)", display: "block", marginBottom: 4 }}>2. AI Arbitration</strong>
                 GenLayer validators powered by LLMs analyze all evidence and reach consensus.
               </div>
               <div style={{ fontSize: 12, color: "var(--text2)", lineHeight: 1.7 }}>
-                <strong style={{ color: "var(--text)", display: "block", marginBottom: 4 }}>3. Binding Verdict</strong>
-                The verdict is recorded on-chain. Either party can appeal within 48 hours of resolution.
+                <strong style={{ color: "var(--text)", display: "block", marginBottom: 4 }}>3. Execution</strong>
+                After the 48h window anyone executes: winner sweeps both stakes plus lost appeals; splits refund everyone.
               </div>
             </div>
           </div>
@@ -380,4 +481,9 @@ export function DisputeDetail({ id, tick, bump, goto }) {
       </div>
     </div>
   );
+
+  function totalLockedLocal() {
+    return N(d.claimant_stake_wei) + N(d.respondent_stake_wei) +
+      N(d.extra_claimant_wei) + N(d.extra_respondent_wei);
+  }
 }

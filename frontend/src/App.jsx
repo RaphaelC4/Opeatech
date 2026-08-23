@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { CONTRACT_ADDRESS, client } from "./lib/genlayer";
+import { CONTRACT_ADDRESS, client, fmtGen } from "./lib/genlayer";
 import { useWallet } from "./hooks/useWallet";
 import { WalletButton } from "./components/WalletButton";
 import { ToastHost } from "./components/Toasts";
@@ -49,13 +49,16 @@ export default function App() {
           .filter((s) => s > 0);
         setStats({
           total: summaries.length,
-          resolved: summaries.filter((d) => d.status === "resolved").length,
-          open: summaries.filter((d) => ["open", "under_review", "appealed"].includes(d.status)).length,
+          resolved: summaries.filter((d) => d.executed).length,
+          open: summaries.filter((d) => !d.executed).length,
+          lockedWei: summaries
+            .filter((d) => !d.executed)
+            .reduce((acc, d) => acc + Number(d.locked_wei ?? 0), 0),
           avg: fmtAvg(resolvedAges),
         });
       } catch (err) {
         if (!cancelled) {
-          setStats({ total: 0, resolved: 0, open: 0, avg: "\u2014" });
+          setStats({ total: 0, resolved: 0, open: 0, lockedWei: 0, avg: "\u2014" });
           notify(
             err instanceof Error ? err.message : String(err),
             "error"
@@ -115,11 +118,15 @@ cp .env.example .env
             </div>
             <div className="stat-card">
               <span className="stat-value">{stats ? stats.resolved : "\u2026"}</span>
-              <div className="stat-label">Resolved</div>
+              <div className="stat-label">Settled</div>
             </div>
             <div className="stat-card">
               <span className="stat-value">{stats ? stats.open : "\u2026"}</span>
-              <div className="stat-label">Open</div>
+              <div className="stat-label">In Escrow</div>
+            </div>
+            <div className="stat-card">
+              <span className="stat-value">{stats ? fmtGen(stats.lockedWei) : "\u2026"}</span>
+              <div className="stat-label">GEN Locked</div>
             </div>
             <div className="stat-card">
               <span className="stat-value">{stats ? stats.avg : "\u2026"}</span>
