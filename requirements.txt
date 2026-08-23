@@ -1,0 +1,5 @@
+# Integration tests run on GenLayer's official runner (genlayer-test Direct
+# Mode): contracts execute in the real GenVM; only the external LLM response
+# is simulated via mock_llm. No mocks of GenLayer itself.
+pytest>=8.0
+genlayer-test>=0.29.2
