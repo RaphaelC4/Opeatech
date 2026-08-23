@@ -72,9 +72,10 @@ export default function App() {
   if (!CONTRACT_ADDRESS) {
     return (
       <>
+        <a className="skip-link" href="#main">Skip to content</a>
         <Masthead route={{ view: "landing" }} goto={() => {}} />
-        <div className="app">
-          <div className="form-card view-enter" style={{ marginTop: "var(--space-xl)" }}>
+        <main className="app" id="main">
+          <div className="form-card view-enter u-mt-xl">
             <div className="form-title">Contract not configured</div>
             <div className="form-subtitle">
               This app talks exclusively to a deployed OpeaTech contract — there is
@@ -86,7 +87,7 @@ export default function App() {
 cp .env.example .env
 # .env: VITE_GENLAYER_CONTRACT_ADDRESS=0x…`}</pre>
           </div>
-        </div>
+        </main>
         <ToastHost />
       </>
     );
@@ -96,8 +97,9 @@ cp .env.example .env
 
   return (
     <>
+      <a className="skip-link" href="#main">Skip to content</a>
       <Masthead route={route} goto={goto} />
-      <main className="app">
+      <main className="app" id="main">
         <div className="view-enter" key={`${route.view}-${route.id ?? ""}`}>
           {route.view === "landing" && <Landing goto={goto} />}
           {route.view === "disputes" && <AllDisputes tick={tick} goto={goto} />}

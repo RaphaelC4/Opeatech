@@ -142,7 +142,7 @@ export function Landing({ goto }) {
       </section>
 
       {error && (
-        <p className="hero-qualifier" role="alert" style={{ marginTop: "var(--space-md)" }}>
+        <p className="hero-qualifier u-mt-md" role="alert">
           Could not reach the contract: {error}
         </p>
       )}
@@ -165,7 +165,12 @@ export function Landing({ goto }) {
           <span className="smallcaps">Read straight from the contract</span>
         </div>
         <div className="live-docket">
-          {!stats && <div className="skeleton skeleton-row" />}
+          {!stats && (
+            <div aria-busy="true">
+              <div className="skl-row"><div className="skeleton skl-line w-60" /><div className="skeleton skl-line w-40" /></div>
+              <div className="skl-row"><div className="skeleton skl-line w-75" /><div className="skeleton skl-line w-40" /></div>
+            </div>
+          )}
           {stats && recent.length === 0 && (
             <div className="empty-state">
               <div className="empty-icon">§ 1</div>
@@ -178,7 +183,7 @@ export function Landing({ goto }) {
           ))}
         </div>
         {stats && recent.length > 0 && (
-          <button type="button" className="cta-outline" style={{ marginTop: "var(--space-md)" }} onClick={() => goto("disputes")}>
+          <button type="button" className="cta-outline u-mt-md" onClick={() => goto("disputes")}>
             View all dockets →
           </button>
         )}
@@ -186,7 +191,7 @@ export function Landing({ goto }) {
 
       <section className="cta-close">
         <p className="cta-close-line">Lock a stake. Link your proof. Let validators read it for themselves.</p>
-        <button type="button" className="cta-solid" style={{ marginTop: "var(--space-md)" }} onClick={() => goto("file")}>
+        <button type="button" className="cta-solid u-mt-md" onClick={() => goto("file")}>
           File a dispute
         </button>
       </section>

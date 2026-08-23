@@ -71,7 +71,16 @@ export function AllDisputes({ tick, goto }) {
         </div>
       </div>
 
-      {summaries === null && <div className="empty-state"><p>Reading chain{"\u2026"}</p></div>}
+      {summaries === null && (
+        <div aria-busy="true">
+          {[0, 1, 2].map((i) => (
+            <div className="skl-row" key={i}>
+              <div className="skeleton skl-line w-40" />
+              <div className="skeleton skl-line w-60" />
+            </div>
+          ))}
+        </div>
+      )}
 
       {error && (
         <div className="empty-state">
@@ -95,7 +104,7 @@ export function AllDisputes({ tick, goto }) {
       </div>
 
       {summaries !== null && !error && summaries.length > 0 && summaries.length < total && (
-        <div style={{ display: "flex", justifyContent: "center", marginTop: 16 }}>
+        <div className="load-wrap">
           <button
             type="button"
             className="btn btn-secondary"

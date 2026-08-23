@@ -2,17 +2,18 @@ import { fmtGen, timeAgo } from "../lib/genlayer";
 import { shortAddress } from "../lib/wallet";
 import { CATEGORY_LABEL, STATUS_LABEL } from "../lib/labels";
 
-/** One dispute row in a list — summary record from get_disputes. */
+/** One dispute row in a ledger — summary record from get_disputes. */
 export function DisputeCard({ dispute, onOpen }) {
   const d = dispute;
   const evidenceCount =
     Number(d.claimant_evidence_count ?? 0) + Number(d.respondent_evidence_count ?? 0);
   return (
-    <div
+    <article
       className="dispute-card"
       onClick={() => onOpen(Number(d.id))}
       role="button"
       tabIndex={0}
+      aria-label={`Dispute #${String(d.id).padStart(4, "0")}: ${d.title}`}
       onKeyDown={(e) => e.key === "Enter" && onOpen(Number(d.id))}
     >
       <div>
@@ -21,17 +22,14 @@ export function DisputeCard({ dispute, onOpen }) {
           <span className={`category-badge cat-${d.category}`}>
             {CATEGORY_LABEL[d.category] || d.category}
           </span>
+          <span className="dispute-id">{timeAgo(d.created_at)}</span>
         </div>
-        <div className="dispute-title">{d.title}</div>
-        <div className="dispute-amount-sm">{fmtGen(d.amount_wei)}</div>
+        <h3 className="dispute-title">{d.title}</h3>
         <div className="dispute-meta">
-          <span className="meta-item">{"\uD83D\uDCC1"} {evidenceCount} piece{evidenceCount !== 1 ? "s" : ""}</span>
-          <span className="meta-item">{"\u23F1"} {timeAgo(d.created_at)}</span>
+          <span className="meta-item"><span className="meta-k">Locked</span> {fmtGen(Number(d.locked_wei ?? 0))}</span>
+          <span className="meta-item"><span className="meta-k">Evidence</span> {evidenceCount}</span>
           <span className="meta-item">
-            {"\uD83D\uDC65"} {shortAddress(d.claimant)} vs {shortAddress(d.respondent)}
-          </span>
-          <span className="meta-item">
-            {"\uD83D\uDD12"} locked: {fmtGen(Number(d.locked_wei ?? 0))}
+            {shortAddress(d.claimant)} vs {shortAddress(d.respondent)}
           </span>
         </div>
       </div>
@@ -44,6 +42,6 @@ export function DisputeCard({ dispute, onOpen }) {
         {d.status === "open" && !d.joined && <span className="chip">awaiting respondent</span>}
         <span className="amount-tag">{fmtGen(d.amount_wei)}</span>
       </div>
-    </div>
+    </article>
   );
 }

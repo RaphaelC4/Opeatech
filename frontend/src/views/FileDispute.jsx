@@ -194,7 +194,6 @@ export function FileDispute({ bump, goto }) {
           Cancel
         </button>
         <button type="button" className="btn btn-primary" disabled={!valid || busy} onClick={submit}>
-          {"\u2B21"}{" "}
           {busy
             ? "Waiting for confirmation\u2026"
             : status === "connected"

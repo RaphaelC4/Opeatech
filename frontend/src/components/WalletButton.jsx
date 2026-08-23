@@ -3,8 +3,8 @@ import { useWallet } from "../hooks/useWallet";
 import { shortAddress } from "../lib/wallet";
 
 /**
- * Connect wallet button (prototype nav style). Click toggles
- * connect/disconnect; WalletConnect QR or injected provider per lib/wallet.js.
+ * Connect wallet button (masthead slot). Click toggles connect/disconnect;
+ * WalletConnect QR or injected provider per lib/wallet.js.
  */
 export function WalletButton({ onError }) {
   const { status, account, connect, disconnect } = useWallet();
@@ -27,7 +27,10 @@ export function WalletButton({ onError }) {
 
   return (
     <button type="button" className="btn-connect" onClick={onClick} disabled={busy}>
-      <span>{status === "connected" ? "\u25CF" : "\u2B21"}</span>
+      <span
+        className={`wallet-dot${status === "connected" ? " on" : ""}`}
+        aria-hidden="true"
+      />
       <span>
         {busy
           ? "Connecting\u2026"

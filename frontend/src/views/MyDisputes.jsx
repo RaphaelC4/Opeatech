@@ -46,7 +46,16 @@ export function MyDisputes({ tick, goto }) {
   }
 
   if (loaded.key !== key) {
-    return <div className="empty-state"><p>Reading chain{"\u2026"}</p></div>;
+    return (
+      <div aria-busy="true">
+        {[0, 1, 2].map((i) => (
+          <div className="skl-row" key={i}>
+            <div className="skeleton skl-line w-40" />
+            <div className="skeleton skl-line w-60" />
+          </div>
+        ))}
+      </div>
+    );
   }
 
   if (loaded.error) {
