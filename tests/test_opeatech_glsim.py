@@ -102,6 +102,20 @@ def agent(direct_vm, direct_deploy):
     return direct_deploy(CONTRACT)
 
 
+def _agree_early_close(direct_vm, agent, did, alice, bob):
+    """Both parties signal ready to close the evidence window early."""
+    with direct_vm.prank(alice):
+        agent.signal_ready(did)
+    with direct_vm.prank(bob):
+        agent.signal_ready(did)
+
+
+def _warp_evidence_closed(direct_vm, agent, did):
+    """Warp past the evidence window so resolution is allowed."""
+    rec = agent.get_dispute(did)
+    _warp_past(direct_vm, rec, "evidence_deadline")
+
+
 def _case(agent, direct_vm, direct_alice, direct_bob, ruling=None):
     """Standard joined case: alice files against bob, bob joins."""
     did = _file(direct_vm, agent, direct_alice, respondent=str(direct_bob))
@@ -141,6 +155,7 @@ def test_fetched_page_content_reaches_arbitrator(agent, direct_vm,
     direct_vm.mock_llm(r"AUDITMARKER7", CLAIMANT_RULING)
     direct_vm.mock_llm(r".*", RESPONDENT_RULING)
 
+    _warp_evidence_closed(direct_vm, agent, did)
     rec = _resolve(direct_vm, agent, direct_alice, did)
     assert rec["verdict"] == "CLAIMANT_WINS"
 
@@ -158,6 +173,7 @@ def test_unreachable_source_degrades_without_reverting(agent, direct_vm,
     direct_vm.mock_llm(r"\(source unreachable\)", SPLIT_RULING)
     direct_vm.mock_llm(r".*", DISMISSED_RULING)
 
+    _warp_evidence_closed(direct_vm, agent, did)
     rec = _resolve(direct_vm, agent, direct_alice, did)
     assert rec["verdict"] == "SPLIT_DECISION"
 
@@ -178,6 +194,7 @@ def test_single_ruling_immediate_execution_matrix(ruling, pay_c, pay_r,
                                                   agent, direct_vm,
                                                   direct_alice, direct_bob):
     did = _case(agent, direct_vm, direct_alice, direct_bob, ruling=ruling)
+    _warp_evidence_closed(direct_vm, agent, did)
     rec = _resolve(direct_vm, agent, direct_alice, did)
     assert rec["status"] == "resolved"
     assert int(rec["rounds"]) == 1
@@ -278,7 +295,58 @@ def test_default_blocked_when_joined(agent, direct_vm, direct_alice, direct_bob)
         agent.default_judgment(did)
 
 
-# -- Evidence window ------------------------------------------------------------------
+# -- Evidence window steward: enforcement + bilateral early close --------------
+
+
+def test_evidence_window_blocks_ruling_until_bilateral_close(agent, direct_vm,
+                                                             direct_alice, direct_bob):
+    """Steward requirement: one party cannot trigger resolution while the
+    other can still submit evidence. The full window is enforced unless
+    BOTH parties explicitly signal ready to close early."""
+    did = _case(agent, direct_vm, direct_alice, direct_bob)
+
+    # immediate ruling blocked — full window enforced
+    with pytest.raises(Exception, match="evidence window still open"):
+        with direct_vm.prank(direct_alice):
+            agent.request_resolution(did)
+
+    # one party signals ready — still blocked
+    with direct_vm.prank(direct_alice):
+        agent.signal_ready(did)
+    with pytest.raises(Exception, match="evidence window still open"):
+        with direct_vm.prank(direct_alice):
+            agent.request_resolution(did)
+
+    # the other party can still submit evidence while window open
+    with direct_vm.prank(direct_bob):
+        agent.submit_evidence(did, "Respondent counter-evidence still allowed.")
+
+    # second party signals ready — window closes early by mutual agreement
+    with direct_vm.prank(direct_bob):
+        agent.signal_ready(did)
+
+    rec = agent.get_dispute(did)
+    assert rec["ready_claimant"] is True
+    assert rec["ready_respondent"] is True
+
+    # after mutual close but before ruling, further evidence is rejected
+    with pytest.raises(Exception, match="evidence window closed early"):
+        with direct_vm.prank(direct_alice):
+            agent.submit_evidence(did, "Too late after mutual close.")
+
+    # now ruling succeeds without waiting for deadline
+    rec = _resolve(direct_vm, agent, direct_alice, did)
+    assert rec["status"] == "resolved"
+
+
+def test_full_window_allows_ruling_without_signals(agent, direct_vm,
+                                                   direct_alice, direct_bob):
+    """After the 24h window elapses, either party can trigger resolution
+    without any signals."""
+    did = _case(agent, direct_vm, direct_alice, direct_bob)
+    _warp_evidence_closed(direct_vm, agent, did)
+    rec = _resolve(direct_vm, agent, direct_bob, did)
+    assert rec["status"] == "resolved"
 
 
 def test_evidence_window_gates_submission(agent, direct_vm, direct_alice,
@@ -317,6 +385,7 @@ def test_only_parties_can_request_resolution(agent, direct_vm, direct_alice,
 
 def test_double_resolution_blocked(agent, direct_vm, direct_alice, direct_bob):
     did = _case(agent, direct_vm, direct_alice, direct_bob)
+    _warp_evidence_closed(direct_vm, agent, did)
     _resolve(direct_vm, agent, direct_alice, did)
     with pytest.raises(Exception, match="already requested or concluded"):
         with direct_vm.prank(direct_alice):
@@ -354,6 +423,7 @@ def test_unknown_dispute_views(agent):
 def test_unreadable_ruling_leaves_state_open(agent, direct_vm, direct_alice,
                                              direct_bob):
     did = _case(agent, direct_vm, direct_alice, direct_bob)
+    _warp_evidence_closed(direct_vm, agent, did)
     direct_vm.clear_mocks()
     direct_vm.mock_llm(r".*", "I think the claimant is probably right, honestly.")
     with pytest.raises(Exception, match="unreadable ruling"):
@@ -363,6 +433,30 @@ def test_unreadable_ruling_leaves_state_open(agent, direct_vm, direct_alice,
 
 
 # -- Enumeration & views -----------------------------------------------------------------
+
+
+def test_evidence_url_source_authentication(agent, direct_vm, direct_alice, direct_bob):
+    """Steward: stronger source authentication — https only, no private hosts."""
+    did = _case(agent, direct_vm, direct_alice, direct_bob)
+    # http is blocked (https required)
+    with pytest.raises(Exception, match="invalid evidence url"):
+        with direct_vm.prank(direct_alice):
+            agent.submit_evidence(did, "Valid description here.", "http://example.com/page")
+    # localhost blocked
+    with pytest.raises(Exception, match="invalid evidence url"):
+        with direct_vm.prank(direct_alice):
+            agent.submit_evidence(did, "Valid description here.", "https://localhost/page")
+    # private IP blocked
+    with pytest.raises(Exception, match="invalid evidence url"):
+        with direct_vm.prank(direct_alice):
+            agent.submit_evidence(did, "Valid description here.", "https://192.168.1.1/secret")
+    with pytest.raises(Exception, match="invalid evidence url"):
+        with direct_vm.prank(direct_alice):
+            agent.submit_evidence(did, "Valid description here.", "https://10.0.0.1/secret")
+    # valid https passes
+    with direct_vm.prank(direct_alice):
+        agent.submit_evidence(did, "Valid description here.", "https://example.com/valid")
+    assert len(agent.get_dispute(did)["claimant_evidence"]) == 1
 
 
 def test_pagination_count_and_locked_totals(agent, direct_vm, direct_alice,

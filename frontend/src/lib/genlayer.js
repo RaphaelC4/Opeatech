@@ -180,8 +180,24 @@ export class OpeaTechClient {
         !(EVIDENCE_DESC_MIN <= evidenceDescription.length && evidenceDescription.length <= EVIDENCE_DESC_MAX)) {
       throw new Error(`Evidence description must be ${EVIDENCE_DESC_MIN}-${EVIDENCE_DESC_MAX} characters.`);
     }
-    if (evidenceUrl && !/^https?:\/\//.test(evidenceUrl)) {
-      throw new Error("Evidence URL must start with http:// or https://");
+    if (evidenceUrl) {
+      if (!evidenceUrl.startsWith("https://")) {
+        throw new Error("Evidence URL must be https:// (stronger source authentication)");
+      }
+      if (evidenceUrl.includes(" ")) throw new Error("Evidence URL must not contain spaces");
+      try {
+        const host = new URL(evidenceUrl).hostname.toLowerCase();
+        if (!host || !host.includes(".") || host === "localhost" || host.startsWith("127.") || host.startsWith("10.") || host.startsWith("192.168.") || host.startsWith("0.")) {
+          throw new Error("Evidence URL host is not allowed");
+        }
+        if (host.startsWith("172.")) {
+          const second = parseInt(host.split(".")[1], 10);
+          if (16 <= second && second <= 31) throw new Error("Evidence URL host is not allowed");
+        }
+      } catch (e) {
+        if (e.message.includes("not allowed") || e.message.includes("https://")) throw e;
+        throw new Error("Evidence URL is not a valid https URL");
+      }
     }
   }
 
@@ -226,6 +242,14 @@ export class OpeaTechClient {
       functionName: "join_dispute",
       args: [Number(id)],
       value: BigInt(amountWei),
+    });
+  }
+
+  /** Signal that you are done submitting evidence and agree to close early. */
+  async signalReady(id, account, provider) {
+    await runWrite(await this.writeClient(account, provider), {
+      functionName: "signal_ready",
+      args: [Number(id)],
     });
   }
 

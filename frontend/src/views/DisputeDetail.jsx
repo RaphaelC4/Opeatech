@@ -97,6 +97,11 @@ export function DisputeDetail({ id, tick, bump, goto }) {
   const amountWei = N(d.amount_wei);
   const evidenceClosedMs = N(d.evidence_deadline) * 1000 - nowTs;
   const evidenceClosed = evidenceClosedMs <= 0;
+  const readyClaimant = Boolean(d.ready_claimant);
+  const readyRespondent = Boolean(d.ready_respondent);
+  const bothReady = readyClaimant && readyRespondent;
+  const windowClosedForRuling = evidenceClosed || bothReady;
+  const hasSignaled = (isClaimant && readyClaimant) || (isRespondent && readyRespondent);
 
   async function run(name, fn, successMsg) {
     if (status !== "connected") {
@@ -125,8 +130,11 @@ export function DisputeDetail({ id, tick, bump, goto }) {
         throw new Error(`Description must be ${EVIDENCE_DESC_MIN}-${EVIDENCE_DESC_MAX} characters.`);
       }
       const url = evUrl.trim();
-      if (url && !/^https?:\/\//.test(url)) {
-        throw new Error("URL must start with http:// or https://");
+      if (url) {
+        if (!url.startsWith("https://")) {
+          throw new Error("Evidence URL must be https:// (private hosts blocked)");
+        }
+        if (url.includes(" ")) throw new Error("Evidence URL must not contain spaces");
       }
       await client.submitEvidence(id, desc, url, acct, prov);
     }, "Evidence submitted.");
@@ -142,6 +150,10 @@ export function DisputeDetail({ id, tick, bump, goto }) {
   const recordDefault = () =>
     run("default", (acct, prov) => client.defaultJudgment(id, acct, prov),
       "Default judgment recorded.");
+
+  const signalReady = () =>
+    run("ready", (acct, prov) => client.signalReady(id, acct, prov),
+      "Ready signaled — waiting for counterparty.");
 
   const executeRuling = () =>
     run("execute", (acct, prov) => client.executeRuling(id, acct, prov),
@@ -180,15 +192,39 @@ export function DisputeDetail({ id, tick, bump, goto }) {
     }
   } else if (d.status === "open" && joined) {
     if (isParty) {
-      btns.push(
-        <button key="resolve" type="button" className="btn btn-primary btn-block"
-          onClick={requestResolution} disabled={Boolean(busyAction)}>
-          {busyAction === "resolve" ? "Validators deciding\u2026" : "Request AI Resolution"}
-        </button>,
-        evidenceButton()
-      );
+      if (windowClosedForRuling) {
+        btns.push(
+          <button key="resolve" type="button" className="btn btn-primary btn-block"
+            onClick={requestResolution} disabled={Boolean(busyAction)}>
+            {busyAction === "resolve" ? "Validators deciding\u2026" : "Request AI Resolution"}
+          </button>
+        );
+        if (!bothReady && !evidenceClosed) {
+          btns.push(evidenceButton());
+        }
+      } else {
+        // window still open and not both ready — enforce full window
+        if (!hasSignaled) {
+          btns.push(
+            <button key="ready" type="button" className="btn btn-secondary btn-block"
+              onClick={signalReady} disabled={Boolean(busyAction)}>
+              {busyAction === "ready" ? "Signaling\u2026" : "Signal Ready to Close Evidence Early"}
+            </button>
+          );
+        } else {
+          note = "You have signaled ready. Waiting for counterparty to agree to close early — or until the evidence window elapses.";
+        }
+        if (!evidenceClosed && !bothReady) {
+          btns.push(evidenceButton());
+        }
+        if (!note) {
+          note = `Evidence window open for ${fmtRemaining(evidenceClosedMs)}. Both parties must signal ready to request a ruling early.`;
+        }
+      }
     } else {
-      note = "Both stakes are locked. The parties can request AI resolution.";
+      note = windowClosedForRuling
+        ? "Both stakes are locked. The parties can request AI resolution."
+        : `Evidence window open for ${fmtRemaining(evidenceClosedMs)}. Ruling requires full window or mutual early close.`;
     }
   } else if (d.status === "under_review") {
     note = "GenLayer AI validators are reviewing this dispute; resolution is pending consensus.";
@@ -273,7 +309,7 @@ export function DisputeDetail({ id, tick, bump, goto }) {
               <span className="note-quiet">
                 Validators fetch linked sources themselves at ruling time — judge-worthy evidence points at a real page.
               </span>
-              {isParty && d.status === "open" && !evidenceClosed && (
+              {isParty && d.status === "open" && !evidenceClosed && !bothReady && (
                 <button type="button" className="btn btn-secondary btn-sm" onClick={() => setEvOpen((v) => !v)}>
                   + Add Evidence
                 </button>
@@ -408,11 +444,25 @@ export function DisputeDetail({ id, tick, bump, goto }) {
                 <span className="sidebar-stat-value">{timeAgo(d.resolved_at)}</span>
               </div>
             )}
-            {d.status === "open" && !joined && !evidenceClosed && N(d.evidence_deadline) > 0 && (
+            {d.status === "open" && N(d.evidence_deadline) > 0 && (
               <div className="sidebar-stat">
                 <span className="sidebar-stat-label">Evidence window</span>
-                <span className="sidebar-stat-value">{fmtRemaining(evidenceClosedMs)}</span>
+                <span className="sidebar-stat-value">
+                  {bothReady ? "closed early (both ready)" : evidenceClosed ? "closed" : fmtRemaining(evidenceClosedMs)}
+                </span>
               </div>
+            )}
+            {d.status === "open" && joined && (
+              <>
+                <div className="sidebar-stat">
+                  <span className="sidebar-stat-label">Claimant ready</span>
+                  <span className="sidebar-stat-value">{readyClaimant ? "yes" : "no"}</span>
+                </div>
+                <div className="sidebar-stat">
+                  <span className="sidebar-stat-label">Respondent ready</span>
+                  <span className="sidebar-stat-value">{readyRespondent ? "yes" : "no"}</span>
+                </div>
+              </>
             )}
           </section>
 

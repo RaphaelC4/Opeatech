@@ -73,8 +73,8 @@ if (!/^0x[0-9a-fA-F]{40}$/.test(CONTRACT_ADDRESS)) {
 const CLAIMANT_KEY = requireEnv("GENLAYER_PRIVATE_KEY");
 const RESPONDENT_KEY = requireEnv("GENLAYER_RESPONDENT_PRIVATE_KEY");
 const EVIDENCE_URL = requireEnv("EVIDENCE_URL", ["https://example.com/non-payment-admission"]);
-if (!/^https?:\/\//.test(EVIDENCE_URL)) {
-  console.error("EVIDENCE_URL must start with http(s):// — use a real, publicly reachable page.");
+if (!EVIDENCE_URL.startsWith("https://")) {
+  console.error("EVIDENCE_URL must be https:// — stronger source authentication (http blocked).");
   process.exit(1);
 }
 const AMOUNT_WEI = BigInt(process.env.AMOUNT_GEN || "1") * 10n ** 18n;
@@ -149,7 +149,12 @@ async function main() {
     "join"
   );
 
-  // 3. The ONE ruling — validators fetch EVIDENCE_URL themselves.
+  // 3. Both parties signal ready to close the evidence window early
+  // (steward: full window enforced unless bilateral agreement).
+  await write(createClient({ ...base(), account: claimant }), "signal_ready", [expectedId], 0n, "ready-claimant");
+  await write(createClient({ ...base(), account: respondent }), "signal_ready", [expectedId], 0n, "ready-respondent");
+
+  // 4. The ONE ruling — validators fetch EVIDENCE_URL themselves (prompt-isolated).
   await write(
     createClient({ ...base(), account: claimant }),
     "request_resolution",
@@ -164,7 +169,7 @@ async function main() {
     throw new Error("On-chain verdict outside the allowed set.");
   }
 
-  // 4. Immediate permissionless settlement.
+  // 5. Immediate permissionless settlement.
   await write(createClient({ ...base(), account: claimant }), "execute_ruling", [expectedId], 0n, "execute");
 
   const fin = await read("get_dispute", [expectedId]);
