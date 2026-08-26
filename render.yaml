@@ -1,0 +1,29 @@
+services:
+  - type: web
+    name: opeatech-frontend
+    env: static
+    plan: free
+    region: frankfurt
+    branch: main
+    buildCommand: cd frontend && npm ci && npm run build
+    staticPublishPath: frontend/dist
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    headers:
+      - path: /assets/*
+        name: Cache-Control
+        value: public, max-age=31536000, immutable
+    envVars:
+      - key: NODE_VERSION
+        value: 20.19.0
+      - key: VITE_GENLAYER_CONTRACT_ADDRESS
+        value: 0x4e0f705Ef9cdff10b291907E5DAD176B5F547c9C
+      - key: VITE_GENLAYER_RPC
+        value: https://studio.genlayer.com/api
+      - key: VITE_GENLAYER_CHAIN_ID
+        value: 61999
+      # Optional — set in Render dashboard if you use WalletConnect QR:
+      # - key: VITE_WC_PROJECT_ID
+      #   value: your_walletconnect_project_id
