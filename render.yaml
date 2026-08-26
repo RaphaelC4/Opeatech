@@ -19,7 +19,7 @@ services:
       - key: NODE_VERSION
         value: 20.19.0
       - key: VITE_GENLAYER_CONTRACT_ADDRESS
-        value: 0x7DC6C62188502a264f31ea26f14A575a30f63ED8
+        value: 0xF3e7485BB650e0F93914F82Fd7090414E5568E34
       - key: VITE_GENLAYER_RPC
         value: https://studio.genlayer.com/api
       - key: VITE_GENLAYER_CHAIN_ID
