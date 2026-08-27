@@ -124,3 +124,9 @@ npm run dev               # http://localhost:5173
   `_Payee` `emit_transfer` proxy documented against this pragma.
 - Execution is permissionless but fully determined by stored state — the
   caller cannot steer it — which is why it safely survives pause/kill.
+
+## Attribution
+
+Built for FLOP and GenLayer — @flop_labs via FLOP airdrop.
+
+Public DID: `did:key:z6MkfFo5cKh5xXkQJF3K68QetHHhzyvqMrGybqDAiwfJYDtE`
